@@ -1,8 +1,8 @@
 """Makes index.json and plans/ from the posts (issues) of this repository.
 
-The upload service posts every plan in the owner's name; posts by anybody else are ignored. A new post waits for the owner, who
-answers with a comment ("approve" or "reject", by email too) or a label. Without an answer it is approved after some days.
-A closed or deleted post is off the list. The label "official" puts a plan among the official ones.
+The upload service posts every plan in the owner's name; posts by anybody else are ignored. A plan is listed at once, and the owner gets a
+mail about it. The service puts the label "downvoted" on a plan many people dislike, which is worth another mail. The owner takes a plan
+off the list by answering "remove" (by email too), or by closing or deleting the post. The label "official" puts it among the official ones.
 """
 import datetime
 import hashlib
@@ -17,8 +17,8 @@ from plan import Bad, read
 
 ROOT = pathlib.Path(__file__).parent
 API = f"{os.environ.get('GITHUB_API_URL', 'https://api.github.com')}/repos/{os.environ.get('GITHUB_REPOSITORY', '')}"
-DAYS = 5
-WAITING, APPROVED, OFFICIAL, REFUSED = "waiting", "approved", "official", "refused"
+OFFICIAL, DOWNVOTED, REFUSED = "official", "downvoted", "refused"
+HOW = "**Reply `remove`**, here or to this email, to take it off the list."
 
 
 class GitHub:
@@ -62,14 +62,9 @@ def quoted(text):
     return f"`{text}`" if text else "-"
 
 
-def answer_of(comments, owner):
-    """The owner's last answer. A reply by email has the quoted mail below the first line."""
-    found = None
-    for x in comments:
-        word = re.match(r"\W*(\w+)", x["body"] or "")
-        if (x.get("user") or {}).get("login") == owner and word:
-            found = {"approve": True, "approved": True, "reject": False, "rejected": False}.get(word.group(1).lower(), found)
-    return found
+def removed(comments, owner):
+    """Whether the owner asked to take the plan off. A reply by email has the quoted mail below the first line."""
+    return any((x.get("user") or {}).get("login") == owner and re.match(r"\W*(remove|reject|delete)\b", x["body"] or "", re.I) for x in comments)
 
 
 def sync(hub, owner, now, root=ROOT):
@@ -98,47 +93,45 @@ def sync(hub, owner, now, root=ROOT):
 
 
 def post(hub, owner, now, issue, known, folder):
-    """The entry for the list, or None while the plan is not on it."""
+    """The entry for the list, or None if the plan is not on it."""
     number, labels = issue["number"], {x["name"] for x in issue["labels"]}
     if REFUSED in labels:
         return None
-    code = hashlib.sha256((issue["body"] or "").encode()).hexdigest()[:16]
-    file = folder / f"{number}.json"
-    on = bool(labels & {APPROVED, OFFICIAL})
-    if on and known and known["code"] == code and file.exists():
-        if WAITING in labels:
-            hub.unlabel(number, WAITING)
-        return known | {"official": OFFICIAL in labels}
-    try:
-        plan, said = read(issue["body"])
-    except Bad as problem:
-        hub.comment(number, f"This plan cannot be used. {problem}")
+    # The first comment is the mail below.
+    if issue["comments"] > 1 and removed(hub.comments(number), owner):
         hub.label(number, REFUSED)
         hub.close(number)
         return None
-    by = said["by"] or owner
-    if not on:
-        until = datetime.datetime.fromisoformat(issue["created_at"]) + datetime.timedelta(days=DAYS)
-        if WAITING not in labels:
-            hub.comment(number, f"@{owner} somebody uploaded a mit plan.\n\n- Plan: {quoted(plan['name'])}\n- Fight: {quoted(said['fight'])} (ID {plan['cfc']})\n"
-                                f"- By: {quoted(by)}\n- About: {quoted(said['about'])}\n- {len(plan['phases'])} phases, {len(plan['entries'])} mits\n\n"
-                                f"**Reply `approve` or `reject`**, here or to this email. Without an answer it goes up by itself on {until:%d %B %Y}.")
-            hub.label(number, WAITING)
-            return None
-        said_so = answer_of(hub.comments(number), owner) if issue["comments"] > 0 else None
-        if said_so is False:
+    code = hashlib.sha256((issue["body"] or "").encode()).hexdigest()[:16]
+    file = folder / f"{number}.json"
+    if known and known["code"] == code and file.exists():
+        entry = known | {"official": OFFICIAL in labels}
+    else:
+        try:
+            plan, said = read(issue["body"])
+        except Bad as problem:
+            hub.comment(number, f"This plan cannot be used. {problem}")
             hub.label(number, REFUSED)
             hub.close(number)
             return None
-        if said_so is None and now < until:
-            return None
-        hub.label(number, APPROVED)
-    if WAITING in labels:
-        hub.unlabel(number, WAITING)
-    file.write_text(json.dumps(plan, ensure_ascii=False, separators=(",", ":")), "utf8")
-    return {
-        "id": number, "name": plan["name"], "author": by, "cfc": plan["cfc"], "phases": len(plan["phases"]), "mits": len(plan["entries"]),
-        "about": said["about"], "updated": now.strftime("%Y-%m-%d"), "official": OFFICIAL in labels, "code": code}
+        file.write_text(json.dumps(plan, ensure_ascii=False, separators=(",", ":")), "utf8")
+        entry = {
+            "id": number, "name": plan["name"], "author": said["by"] or "Anonymous", "cfc": plan["cfc"], "phases": len(plan["phases"]), "mits": len(plan["entries"]),
+            "about": said["about"], "updated": now.strftime("%Y-%m-%d"), "official": OFFICIAL in labels, "code": code}
+        if not known:
+            tell(hub, number, f"@{owner} somebody uploaded a mit plan. It is in the list now.\n\n- Plan: {quoted(plan['name'])}\n- Fight: {quoted(said['fight'])} (ID {plan['cfc']})\n"
+                              f"- By: {quoted(entry['author'])}\n- About: {quoted(said['about'])}\n- {len(plan['phases'])} phases, {len(plan['entries'])} mits\n\n{HOW}")
+    if DOWNVOTED in labels:
+        tell(hub, number, f"@{owner} many players downvoted this plan.\n\n- Plan: {quoted(entry['name'])}\n- By: {quoted(entry['author'])}\n\nIt is still in the list. {HOW}")
+        hub.unlabel(number, DOWNVOTED)
+    return entry
+
+
+def tell(hub, number, text):
+    try:
+        hub.comment(number, text)
+    except OSError as error:  # the plan is fine without the mail
+        print(f"post {number}: no comment, {error!r}")
 
 
 if __name__ == "__main__":

@@ -94,72 +94,82 @@ class Lists(unittest.TestCase):
         self.assertEqual({f"{x['id']}.json" for x in plans}, {x.name for x in (self.root / "plans").glob("*.json")})
         return plans
 
-    def test_waits_and_tells_the_owner_once(self):
+    def test_listed_at_once_and_the_owner_is_told_once(self):
         self.hub.add(1, body(GOOD, by="Bob", fight="FRU"))
-        for _ in range(3):
-            self.assertEqual([], self.run_on(1))
-        self.assertEqual(1, len(self.hub.said[1]))
-        for part in ("@owner", "`Bob`", "`FRU`", "06 December 2026"):
-            self.assertIn(part, self.hub.said[1][0]["body"])
-        self.assertEqual(["waiting"], self.hub.names(1))
-
-    def test_approved_by_reply(self):
-        self.hub.add(1, body(GOOD, by="Bob"))
-        self.run_on(1)
-        self.hub.comment(1, "approve", "stranger")
-        self.assertEqual([], self.run_on(1))
-        self.hub.comment(1, "Approve\n\nOn Tue, github-actions wrote:\n> Reply approve or reject", "owner")
-        plans = self.run_on(2)
-        self.assertEqual([("Bob", False, "2026-12-02")], [(x["author"], x["official"], x["updated"]) for x in plans])
-        self.assertEqual(["approved"], self.hub.names(1))
+        plans = self.run_on(1)
+        self.assertEqual([("Bob", False, "2026-12-01")], [(x["author"], x["official"], x["updated"]) for x in plans])
         self.assertEqual(plans, self.run_on(20))
+        self.assertEqual(1, len(self.hub.said[1]))
+        for part in ("@owner", "`Bob`", "`FRU`", "`remove`"):
+            self.assertIn(part, self.hub.said[1][0]["body"])
 
-    def test_rejected_by_reply(self):
+    def test_no_name(self):
+        self.hub.add(1, body(GOOD))
+        self.assertEqual("Anonymous", self.run_on(1)[0]["author"])
+
+    def test_removed_by_reply(self):
         self.hub.add(1, body(GOOD))
         self.run_on(1)
-        self.hub.comment(1, "**Reject**, junk", "owner")
+        self.hub.comment(1, "remove", "stranger")
+        self.hub.comment(1, "Do not remove", "owner")
+        self.assertEqual(1, len(self.run_on(1)))
+        self.hub.comment(1, "**Remove**\n\nOn Tue, github-actions wrote:\n> hi", "owner")
         self.assertEqual([], self.run_on(2))
         self.assertEqual("closed", self.hub.all[1]["state"])
         self.hub.all[1]["state"] = "open"
-        self.assertEqual([], self.run_on(30))
+        self.assertEqual([], self.run_on(3))
 
-    def test_goes_up_by_itself_after_five_days(self):
+    def test_closed(self):
         self.hub.add(1, body(GOOD))
         self.run_on(1)
-        self.assertEqual([], self.run_on(6, 9))
-        self.assertEqual([1], [x["id"] for x in self.run_on(6, 11)])
-        self.assertEqual(["approved"], self.hub.names(1))
         self.hub.all[1]["state"] = "closed"
-        self.assertEqual([], self.run_on(7))
+        self.assertEqual([], self.run_on(2))
 
-    def test_labels(self):
+    def test_edited(self):
         self.hub.add(1, body(GOOD, by="Bob"))
+        self.run_on(1)
+        self.hub.all[1]["body"] = body(GOOD | {"name": "New"}, by="Bob")
+        self.assertEqual([("New", "2026-12-04")], [(x["name"], x["updated"]) for x in self.run_on(4)])
+        self.assertEqual(1, len(self.hub.said[1]))
+
+    def test_downvoted_tells_the_owner_each_time(self):
+        self.hub.add(1, body(GOOD))
+        self.run_on(1)
+        for told in (2, 3):
+            self.hub.label(1, "downvoted")
+            self.run_on(1)
+            self.assertEqual(1, len(self.run_on(1)))
+            self.assertEqual((told, []), (len(self.hub.said[1]), self.hub.names(1)))
+            self.assertIn("@owner many players downvoted", self.hub.said[1][-1]["body"])
+
+    def test_official(self):
+        self.hub.add(1, body(GOOD))
         self.run_on(1)
         self.hub.label(1, "official")
         self.assertTrue(self.run_on(1)[0]["official"])
-        self.assertEqual(["official"], self.hub.names(1))
-        self.hub.label(1, "approved")
         self.hub.unlabel(1, "official")
         self.assertFalse(self.run_on(1)[0]["official"])
-        self.hub.all[1]["body"] = body(GOOD | {"name": "New"}, by="Bob")
-        self.assertEqual("New", self.run_on(1)[0]["name"])
 
     def test_junk_and_strangers(self):
         self.hub.add(1, "junk")
         self.hub.add(2, body(GOOD), "stranger")
         self.hub.add(3, body(GOOD))
-        self.assertEqual([], self.run_on(1))
+        self.assertEqual([3], [x["id"] for x in self.run_on(1)])
         self.assertEqual("closed", self.hub.all[1]["state"])
         self.assertEqual([], self.hub.said[2])
-        self.assertEqual([3], [x["id"] for x in self.run_on(9)])
 
     def test_trouble_with_github_keeps_the_list(self):
         self.hub.add(1, body(GOOD))
-        self.hub.label(1, "approved")
-        self.assertEqual(1, len(self.run_on(1)))
-        self.hub.label(1, "waiting")
+        self.run_on(1)
+        self.hub.label(1, "downvoted")
         self.hub.unlabel = lambda *x: 1 / 0
         self.assertEqual(1, len(self.run_on(1)))
+
+        def broken(*x):
+            raise OSError("no")
+        self.hub.comment = broken
+        self.hub.add(2, body(GOOD))
+        self.assertEqual(2, len(self.run_on(1)))
 
     def test_quoted(self):
         self.assertEqual("`a 'b @c`", quoted("a `b\n@c"))

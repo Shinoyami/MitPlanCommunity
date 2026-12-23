@@ -3,22 +3,24 @@
 Mit plans shared by players. They show up in [MitPlan](https://github.com/Shinoyami/MitPlan) under **Mit Plan List > Community Mit Plan**, where
 anybody can add one to their own plans.
 
-To share yours, open **Mit Plan List > My Plans** in MitPlan, pick your plan and press **Upload to community plans**. No account is needed.
-It appears once it is approved, or by itself after 5 days.
+To share yours, open **Mit Plan List > My Plans** in MitPlan, pick your plan and press **Upload to community plans**. No account is needed, and
+your name is optional. The plan is in the list about a minute later, and you can change it at any time. Everybody can upload one plan a day for
+each fight, and has one vote for every plan.
 
 ## For the owner
 
-Every uploaded plan is an issue here, and GitHub mails you about it.
+Every uploaded plan is an issue here, and GitHub mails you about it. You get another mail when a plan has 5 or more downvotes and more downvotes
+than upvotes, and again whenever the downvotes have doubled.
 
-- **Approve or reject:** reply `approve` or `reject` to the mail or under the issue.
-- **Official:** the label `official` moves a plan to Official Mit Plan. Without it, `approved` keeps it in the community list.
-- **Remove:** close or delete the issue.
+- **Remove a plan:** reply `remove` to a mail or under the issue, or close or delete the issue.
+- **Official:** the label `official` moves a plan to Official Mit Plan.
 
 ## How it works
 
-- `worker/` is the upload service on Cloudflare. It posts what the plugin sends as an issue, so that the GitHub key is not in the plugin.
-  It keeps a count for each address for a day, to limit uploads, and nothing else.
-- `sync.py` reads the issues, checks every plan and writes `index.json` and `plans/`, which the plugin reads.
-- `service.json` tells the plugin where the upload service is.
+- `worker/` is the service on Cloudflare. It posts what the plugin sends as an issue, so that the GitHub key is not in the plugin, and counts the
+  votes. There are no accounts: each plugin makes a random key. The service keeps only a hash of the key and a salted hash of the address, to know
+  whose plan or vote it is and to stop people from voting many times.
+- `sync.py` reads the issues, checks every plan and writes `index.json` and `plans/`.
+- `service.json` tells the plugin where the service is.
 
 Tests: `python -m unittest`, and `bun test` in `worker/`.

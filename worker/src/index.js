@@ -1,9 +1,15 @@
-// Takes plans from the MitPlan plugin and posts them in the community repository, where sync.py checks them fully and the owner approves them.
-// It exists so that the GitHub key does not have to be in the plugin, where anybody could take it.
+// The service behind the community plans in the MitPlan plugin: uploads, changes and votes, all without a login.
+// Plans are posted in the community repository, where sync.py checks them fully and makes the list. The service exists so that the
+// GitHub key does not have to be in the plugin, where anybody could take it, and to count votes.
 
 const MARK = "MITPLAN1:";
 const MAX_BODY = 70_000, MAX_PLAN = 60_000, MAX_JSON = 3_000_000;
-const PER_PERSON = 5, PER_DAY = 60;
+const DAY = 24 * 60 * 60 * 1000;
+// A person can upload one plan a day for each fight. The rest stops somebody who pretends to be many people.
+const UPLOADS_BY_ADDRESS = 5, UPLOADS_BY_ALL = 60, EDITS_BY_ADDRESS = 50, VOTES_BY_ADDRESS = 300, VOTERS_AT_ADDRESS = 3;
+// The owner hears about a plan with this many downvotes if they are more than its upvotes, and again whenever they have doubled.
+const DOWNVOTES = 5;
+const LIST_AGE = 15_000;
 
 class Refused extends Error {
   constructor(status, message) {
@@ -13,50 +19,39 @@ class Refused extends Error {
 }
 
 export default {
-  async fetch(request, env) {
-    try {
-      if (new URL(request.url).pathname !== "/plans")
-        throw new Refused(404, "Nothing here.");
-      if (request.method !== "POST")
-        throw new Refused(405, "Only uploads from MitPlan are taken here.");
-      const upload = await read(request);
-      await count(env, request.headers.get("CF-Connecting-IP") ?? "unknown");
-      await post(env, upload);
-      return answer(200, "Uploaded.");
-    } catch (e) {
-      if (e instanceof Refused)
-        return answer(e.status, e.message);
-      console.error(e);
-      return answer(502, "The upload service has a problem. Try again later.");
-    }
-  },
+  fetch: (request, env) => env.COMMUNITY.get(env.COMMUNITY.idFromName("all")).fetch(request),
 };
 
-const answer = (status, message) => Response.json({ message }, { status });
+const answer = (status, message, more) => Response.json({ message, ...more }, { status });
 
 const line = (value, length) => (typeof value === "string" ? value : "").replace(/\p{Cc}+/gu, " ").trim().slice(0, length);
 
-/** The upload, checked just enough to tell the player right away. */
-async function read(request) {
-  const damaged = new Refused(400, "That is not a plan. Update MitPlan and try again.");
+/** What the plugin sent. The key is a random secret of one installation: it stands for the player, without a login. */
+async function sent(request) {
   if (Number(request.headers.get("Content-Length")) > MAX_BODY)
     throw new Refused(413, "This plan is too big to upload.");
   const text = await request.text();
   if (text.length > MAX_BODY)
     throw new Refused(413, "This plan is too big to upload.");
-  let sent, plan;
   try {
-    sent = JSON.parse(text);
+    const found = JSON.parse(text);
+    if (/^[0-9a-f]{32,64}$/.test(found.key))
+      return found;
   } catch {
-    throw damaged;
+    // told below
   }
-  if (typeof sent?.plan !== "string" || !sent.plan.startsWith(MARK) || !/^[A-Za-z0-9+/=]+$/.test(sent.plan.slice(MARK.length)))
+  throw new Refused(400, "That did not come from MitPlan. Update it and try again.");
+}
+
+/** The upload, checked just enough to tell the player right away. */
+async function read(sent) {
+  const damaged = new Refused(400, "That is not a plan. Update MitPlan and try again.");
+  if (typeof sent.plan !== "string" || !sent.plan.startsWith(MARK) || !/^[A-Za-z0-9+/=]+$/.test(sent.plan.slice(MARK.length)))
     throw damaged;
   if (sent.plan.length > MAX_PLAN)
     throw new Refused(413, "This plan is too big to upload.");
+  let plan;
   const upload = { plan: sent.plan, by: line(sent.by, 40), about: line(sent.about, 300), fight: line(sent.fight, 100) };
-  if (!upload.by)
-    throw new Refused(400, "Write the name to show first.");
   try {
     plan = JSON.parse(await unpack(sent.plan.slice(MARK.length)));
   } catch {
@@ -69,6 +64,7 @@ async function read(request) {
     throw new Refused(400, "Pick the fight first.");
   if (!Array.isArray(plan.entries) || plan.entries.length === 0)
     throw new Refused(400, "This plan has no mits yet.");
+  upload.cfc = plan.cfc;
   return upload;
 }
 
@@ -91,45 +87,192 @@ async function unpack(encoded) {
   }
 }
 
-async function count(env, address) {
-  const take = async (name, most) => (await env.LIMITS.get(env.LIMITS.idFromName(name)).fetch(`https://limits/?most=${most}`)).ok;
-  if (!await take("person " + address, PER_PERSON))
-    throw new Refused(429, `You can upload ${PER_PERSON} plans a day. Try again tomorrow.`);
-  if (!await take("everybody", PER_DAY))
-    throw new Refused(429, "Too many plans were uploaded today. Try again tomorrow.");
+async function hash(text) {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return btoa(String.fromCharCode(...bytes)).slice(0, 22);
 }
 
-async function post(env, { plan, by, about, fight, name }) {
-  const said = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify({ by, about, fight }))));
-  const done = await fetch(`https://api.github.com/repos/${env.REPOSITORY}/issues`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "mitplan-upload" },
-    body: JSON.stringify({
-      title: name,
-      body: `Uploaded from MitPlan. The details follow in a comment.\n\n<details><summary>Plan</summary>\n\n\`\`\`text\n${plan}\n\`\`\`\n\n</details>\n<!-- MITMETA1:${said} -->`,
-    }),
-  });
-  if (!done.ok)
-    throw new Error(`GitHub answered ${done.status}: ${(await done.text()).slice(0, 300)}`);
+/** One home has one IPv4 address, or one block of IPv6 addresses. */
+function home(address) {
+  if (!address.includes(":"))
+    return address;
+  const [front, back] = address.split("::").map(x => x.split(":").filter(Boolean));
+  const parts = back ? [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back] : front;
+  return parts.slice(0, 4).join(":");
 }
 
-/** Counts the uploads of one address, or of everybody, over a day, and forgets them after that. */
-export class Limits {
-  constructor(state) {
-    this.storage = state.storage;
+/** Everything there is to remember: whose plan is whose, the votes, and what was done in the last day. There is one of these. */
+export class Community {
+  constructor(state, env) {
+    this.env = env;
+    const sql = state.storage.sql;
+    this.sql = (query, ...values) => sql.exec(query, ...values).toArray();
+    this.sql("CREATE TABLE IF NOT EXISTS plans (id INTEGER PRIMARY KEY, person TEXT NOT NULL, cfc INTEGER NOT NULL, up INTEGER NOT NULL DEFAULT 0, down INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0)");
+    this.sql("CREATE TABLE IF NOT EXISTS votes (plan INTEGER NOT NULL, person TEXT NOT NULL, address TEXT NOT NULL, vote INTEGER NOT NULL, PRIMARY KEY (plan, person)) WITHOUT ROWID");
+    this.sql("CREATE TABLE IF NOT EXISTS acts (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, person TEXT NOT NULL, address TEXT NOT NULL, cfc INTEGER NOT NULL, at INTEGER NOT NULL)");
+    this.sql("CREATE TABLE IF NOT EXISTS secret (salt TEXT NOT NULL)");
+    if (this.sql("SELECT salt FROM secret").length === 0)
+      this.sql("INSERT INTO secret VALUES (?)", crypto.randomUUID());
+    this.salt = this.sql("SELECT salt FROM secret")[0].salt;
   }
 
   async fetch(request) {
-    const used = await this.storage.get("used") ?? 0;
-    if (used >= Number(new URL(request.url).searchParams.get("most")))
-      return new Response(null, { status: 429 });
-    if (used === 0)
-      await this.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
-    await this.storage.put("used", used + 1);
-    return new Response();
+    try {
+      const path = new URL(request.url).pathname.match(/^\/plans(?:\/(\d{1,9})(\/vote)?)?$/);
+      if (!path)
+        throw new Refused(404, "Nothing here.");
+      const [, id, vote] = path;
+      if (request.method === "GET" && !vote)
+        return id ? await this.plan(id) : await this.list();
+      if (request.method !== "POST")
+        throw new Refused(405, "Nothing here.");
+      const said = await sent(request);
+      const person = await hash(said.key), address = await hash(this.salt + home(request.headers.get("CF-Connecting-IP") ?? ""));
+      if (vote)
+        return await this.vote(Number(id), person, address, said.vote);
+      const upload = await read(said);
+      return id ? await this.edit(Number(id), person, address, upload) : await this.upload(person, address, upload);
+    } catch (e) {
+      if (e instanceof Refused)
+        return answer(e.status, e.message);
+      console.error(e);
+      return answer(502, "The community service has a problem. Try again later.");
+    }
   }
 
-  async alarm() {
-    await this.storage.deleteAll();
+  // ---------------------------------------------------------------------------------------------- reading
+
+  async list() {
+    if (!this.index || Date.now() - this.index.at > LIST_AGE) {
+      const at = Date.now();
+      try {
+        this.index = { at, plans: (await (await this.github("GET", "/contents/index.json")).json()).plans };
+      } catch (e) {
+        if (!this.index)
+          throw e;
+        // An old list is better than none, and GitHub gets a pause.
+        this.index.at = at;
+      }
+    }
+    const votes = new Map(this.sql("SELECT id, up, down FROM plans").map(x => [x.id, x]));
+    return Response.json({ plans: this.index.plans.map(x => ({ ...x, up: votes.get(x.id)?.up ?? 0, down: votes.get(x.id)?.down ?? 0 })) });
   }
+
+  async plan(id) {
+    return new Response((await this.github("GET", `/contents/plans/${id}.json`)).body, { headers: { "Content-Type": "application/json" } });
+  }
+
+  // ---------------------------------------------------------------------------------------------- uploads
+
+  async upload(person, address, upload) {
+    this.forget();
+    if (this.sql("SELECT 1 FROM acts WHERE kind = 'upload' AND person = ? AND cfc = ?", person, upload.cfc).length > 0)
+      throw new Refused(429, "You already uploaded a plan for this fight today. You can change that one, or upload another tomorrow.");
+    if (this.done("upload", address) >= UPLOADS_BY_ADDRESS || this.sql("SELECT COUNT(*) AS n FROM acts WHERE kind = 'upload'")[0].n >= UPLOADS_BY_ALL)
+      throw new Refused(429, "Too many plans were uploaded today. Try again tomorrow.");
+    // Counted before GitHub answers, so that two at the same time are two.
+    const act = this.act("upload", person, address, upload.cfc);
+    try {
+      const { number } = await (await this.github("POST", "/issues", body(upload))).json();
+      this.sql("INSERT INTO plans (id, person, cfc) VALUES (?, ?, ?)", number, person, upload.cfc);
+      return answer(200, "Uploaded.", { id: number });
+    } catch (e) {
+      this.sql("DELETE FROM acts WHERE id = ?", act);
+      throw e;
+    }
+  }
+
+  async edit(id, person, address, upload) {
+    const plan = this.known(id);
+    if (plan.person !== person)
+      throw new Refused(403, "Only the player who uploaded this plan can change it.");
+    if (plan.cfc !== upload.cfc)
+      throw new Refused(400, "The uploaded plan is for another fight. Make a new plan for this one.");
+    this.forget();
+    if (this.done("edit", address) >= EDITS_BY_ADDRESS)
+      throw new Refused(429, "Too many changes today. Try again tomorrow.");
+    this.act("edit", person, address, upload.cfc);
+    const issue = await (await this.github("PATCH", `/issues/${id}`, body(upload))).json();
+    if (issue.state !== "open")
+      throw new Refused(410, "This plan was taken off the community list.");
+    return answer(200, "Changed.", { id });
+  }
+
+  // ---------------------------------------------------------------------------------------------- votes
+
+  async vote(id, person, address, vote) {
+    if (![1, 0, -1].includes(vote))
+      throw new Refused(400, "That is not a vote.");
+    if (this.known(id).person === person)
+      throw new Refused(403, "You cannot vote for your own plan.");
+    this.forget();
+    if (this.done("vote", address) >= VOTES_BY_ADDRESS)
+      throw new Refused(429, "Too many votes today. Try again tomorrow.");
+    if (vote !== 0 && this.sql("SELECT COUNT(*) AS n FROM votes WHERE plan = ? AND address = ? AND person <> ?", id, address, person)[0].n >= VOTERS_AT_ADDRESS)
+      throw new Refused(429, "Too many people voted for this plan from your connection.");
+    this.act("vote", person, address, 0);
+    if (vote === 0)
+      this.sql("DELETE FROM votes WHERE plan = ? AND person = ?", id, person);
+    else
+      this.sql("INSERT OR REPLACE INTO votes VALUES (?, ?, ?, ?)", id, person, address, vote);
+    this.sql("UPDATE plans SET up = (SELECT COUNT(*) FROM votes WHERE plan = ? AND vote = 1), down = (SELECT COUNT(*) FROM votes WHERE plan = ? AND vote = -1) WHERE id = ?", id, id, id);
+    const { up, down, told } = this.known(id);
+    if (down > up && down >= Math.max(DOWNVOTES, told * 2)) {
+      this.sql("UPDATE plans SET told = ? WHERE id = ?", down, id);
+      try {
+        await this.github("POST", `/issues/${id}/labels`, { labels: ["downvoted"] });
+      } catch (e) {
+        // The vote counts anyway, and the next downvote tries again.
+        console.error(e);
+        this.sql("UPDATE plans SET told = ? WHERE id = ?", told, id);
+      }
+    }
+    return answer(200, "Voted.", { up, down });
+  }
+
+  // ---------------------------------------------------------------------------------------------- small parts
+
+  known(id) {
+    const [plan] = this.sql("SELECT * FROM plans WHERE id = ?", id);
+    if (!plan)
+      throw new Refused(404, "This plan is not in the community list.");
+    return plan;
+  }
+
+  done(kind, address) {
+    return this.sql("SELECT COUNT(*) AS n FROM acts WHERE kind = ? AND address = ?", kind, address)[0].n;
+  }
+
+  act(kind, person, address, cfc) {
+    return this.sql("INSERT INTO acts (kind, person, address, cfc, at) VALUES (?, ?, ?, ?, ?) RETURNING id", kind, person, address, cfc, Date.now())[0].id;
+  }
+
+  forget() {
+    this.sql("DELETE FROM acts WHERE at < ?", Date.now() - DAY);
+  }
+
+  async github(method, path, data) {
+    const got = await fetch(`https://api.github.com/repos/${this.env.REPOSITORY}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.env.GITHUB_TOKEN}`, Accept: method === "GET" ? "application/vnd.github.raw+json" : "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "mitplan-community",
+      },
+      body: data && JSON.stringify(data),
+    });
+    if (got.ok)
+      return got;
+    if (got.status === 404 || got.status === 410)
+      throw new Refused(410, "This plan is not in the community list any more.");
+    throw new Error(`GitHub answered ${got.status}: ${(await got.text()).slice(0, 300)}`);
+  }
+}
+
+/** The post for a plan. */
+function body({ plan, by, about, fight, name }) {
+  const said = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify({ by, about, fight }))));
+  return {
+    title: name,
+    body: `Uploaded from MitPlan. The details follow in a comment.\n\n<details><summary>Plan</summary>\n\n\`\`\`text\n${plan}\n\`\`\`\n\n</details>\n<!-- MITMETA1:${said} -->`,
+  };
 }
