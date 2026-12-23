@@ -1,0 +1,21 @@
+name: Share a mit plan
+description: Adds your plan to the Community Mit Plan list in MitPlan
+body:
+  - type: markdown
+    attributes:
+      value: |
+        In MitPlan, press **Upload to community plans** in My Plans. That copies your plan. Then paste it below and press **Create**.
+        The plan is public, under your GitHub name.
+  - type: textarea
+    id: plan
+    attributes:
+      label: Plan
+      description: Click here and press Ctrl+V. It starts with MITPLAN1.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: about
+    attributes:
+      label: About this plan
+      description: Optional. Shown in the list, up to 300 characters. Such as which strat it is for.

@@ -1,0 +1,30 @@
+name: Update the list
+on:
+  issues:
+    types: [opened, edited, closed, reopened, deleted]
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+# Every run reads all posts, so it does not matter if a waiting run is replaced by a newer one.
+concurrency:
+  group: sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 sync.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Save
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A plans index.json
+          git diff --cached --quiet && exit 0
+          git commit -qm "Update the list"
+          git pull -q --rebase
+          git push -q
