@@ -1,7 +1,12 @@
 name: Update the list
 on:
   issues:
-    types: [opened, edited, closed, reopened, deleted]
+    types: [opened, edited, closed, reopened, deleted, labeled, unlabeled]
+  issue_comment:
+    types: [created]
+  # For plans nobody answered in time.
+  schedule:
+    - cron: "23 * * * *"
   workflow_dispatch:
 permissions:
   contents: write
@@ -12,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sync:
+    if: github.event_name != 'issue_comment' || github.event.comment.user.login == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

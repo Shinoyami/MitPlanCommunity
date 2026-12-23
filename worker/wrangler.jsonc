@@ -1,0 +1,12 @@
+{
+  "name": "mitplan-upload",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "vars": { "REPOSITORY": "Shinoyami/MitPlanCommunity" },
+  // GITHUB_TOKEN is a secret, set on Cloudflare's website and never written down here.
+  "durable_objects": { "bindings": [{ "name": "LIMITS", "class_name": "Limits" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Limits"] }],
+  // Settings made on the website stay when this is deployed again.
+  "keep_vars": true
+}

@@ -1,0 +1,7 @@
+{
+  "name": "mitplan-upload",
+  "private": true,
+  "type": "module",
+  "scripts": { "deploy": "wrangler deploy", "test": "bun test" },
+  "devDependencies": { "wrangler": "^4.0.0" }
+}

@@ -112,11 +112,18 @@ def clean(plan):
 
 
 def read(body):
-    """The checked plan and the author's words about it, from the text of a post."""
+    """The checked plan from the text of a post, and what its author said: by, about and fight."""
     body = (body or "").replace("\r", "")
     found = re.search(re.escape(MARK) + r"\s*([A-Za-z0-9+/=]+)", body)
     if not found:
-        raise Bad("There is no plan in this post. It starts with MITPLAN1.")
-    about = re.search(r"^### About this plan\s*\n(.*)\Z", body[found.end():], re.S | re.M)
-    about = line(about.group(1), 300) if about else ""
-    return clean(unpack(found.group(1))), "" if about == "_No response_" else about
+        raise Bad("There is no plan in this post.")
+    said = {}
+    if meta := re.search(r"MITMETA1:([A-Za-z0-9+/=]+)", body):
+        try:
+            said = json.loads(base64.b64decode(meta.group(1), validate=True))
+        except (binascii.Error, ValueError, RecursionError):
+            raise Bad("The post is damaged.") from None
+        if not isinstance(said, dict):
+            raise Bad("The post is damaged.")
+    said = {"by": line(said.get("by", ""), 40).replace("\n", " "), "about": line(said.get("about", ""), 300), "fight": line(said.get("fight", ""), 100).replace("\n", " ")}
+    return clean(unpack(found.group(1))), said
