@@ -17,9 +17,9 @@ once it has 5 votes, and again whenever the downvotes have doubled.
 
 ## How it works
 
-- `worker/` is the service on Cloudflare. It posts what the plugin sends as an issue, so that the GitHub key is not in the plugin, and counts the
-  votes. There are no accounts: each plugin makes a random key. The service keeps only a hash of the key and a salted hash of the address, to know
-  whose plan or vote it is and to stop people from voting many times.
+- `worker/` is the service on Cloudflare. It posts what the plugin sends as an issue, so that the GitHub key is not in the plugin, and counts
+  votes and downloads. There are no accounts: each plugin makes a random key. The service keeps only a hash of the key and a salted hash of the address, to know
+  whose plan or vote it is and to count everybody once.
 - `sync.py` reads the issues, checks every plan and writes `index.json` and `plans/`.
 - `service.json` tells the plugin where the service is.
 

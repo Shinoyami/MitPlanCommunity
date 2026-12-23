@@ -69,7 +69,7 @@ test("anything else is refused and not posted", async () => {
     [{ ...from, plan: pack({ ...GOOD, cfc: 0 }) }, 400], [{ ...from, plan: pack({ ...GOOD, entries: [] }) }, 400], [{ ...from, plan: pack(" ".repeat(9_000_000)) }, 400],
     [{ ...from, plan: "MITPLAN1:" + "A".repeat(61_000) }, 413], ["A".repeat(80_000), 413]])
     expect([JSON.stringify(body).slice(0, 60), (await send("/plans", body))[0]]).toEqual([JSON.stringify(body).slice(0, 60), status]);
-  for (const path of ["/", "/plans/", "/plans/x", "/plans/1/votes", "/plans/1/vote/2", "/plans/../x"])
+  for (const path of ["/", "/plans/", "/plans/x", "/plans/1/votes", "/plans/1/vote/2", "/plans/1/downloads", "/plans/download", "/plans/../x"])
     expect((await send(path, "{}"))[0]).toBe(404);
   expect((await send("/plans/1/vote", null, "1.1.1.1", "GET"))[0]).toBe(405);
   expect(asked).toEqual([]);
@@ -188,9 +188,9 @@ test("the list has the votes, and asks GitHub only now and then", async () => {
   hub.plans = [{ id: 1, name: "My plan" }, { id: 50, name: "By the owner" }];
   await vote(2, 1);
   const get = async () => (await send("/plans", null, "1.1.1.1", "GET"))[1].plans;
-  expect(await get()).toEqual([{ id: 1, name: "My plan", up: 1, down: 0 }, { id: 50, name: "By the owner", up: 0, down: 0 }]);
+  expect(await get()).toEqual([{ id: 1, name: "My plan", up: 1, down: 0, downloads: 0 }, { id: 50, name: "By the owner", up: 0, down: 0, downloads: 0 }]);
   await vote(3, -1);
-  expect((await get())[0]).toMatchObject({ up: 1, down: 1 });
+  expect((await get())[0]).toMatchObject({ up: 1, down: 1, downloads: 0 });
   expect(asked.filter(x => x.method === "GET").length).toBe(1);
   clock += 20_000;
   hub.plans = [];
@@ -208,4 +208,24 @@ test("no address or key is kept as it is", async () => {
   const all = JSON.stringify(["plans", "votes", "acts"].map(x => database.query("SELECT * FROM " + x).all()));
   for (const x of [key(1), key(2), "9.9.0.1", "8.8.0.2"])
     expect(all).not.toContain(x);
+});
+
+test("a download counts once for everybody else", async () => {
+  await upload();
+  const download = async (who, ip = `8.8.8.${who}`) => (await send("/plans/1/download", { key: key(who) }, ip))[1].downloads;
+  expect(await download(1)).toBe(0);
+  expect(await download(2)).toBe(1);
+  expect(await download(2, "5.5.5.5")).toBe(1);
+  start();
+  expect(await download(2)).toBe(1);
+  expect(await download(3)).toBe(2);
+  // Many keys in one place are still one place.
+  for (let i = 10; i < 20; i++)
+    await download(i, "6.6.6.6");
+  hub.plans = [{ id: 1, name: "My plan" }, { id: 7, name: "Older" }];
+  expect((await send("/plans", null, "1.1.1.1", "GET"))[1].plans).toEqual([
+    { id: 1, name: "My plan", up: 0, down: 0, downloads: 5 }, { id: 7, name: "Older", up: 0, down: 0, downloads: 0 }]);
+  expect((await send("/plans/7/download", { key: key(2) }))[0]).toBe(404);
+  expect((await send("/plans/1/download", {}))[0]).toBe(400);
+  expect((await send("/plans/1/download", null, "1.1.1.1", "GET"))[0]).toBe(405);
 });

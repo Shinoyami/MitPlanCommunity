@@ -1,12 +1,12 @@
-// The service behind the community plans in the MitPlan plugin: uploads, changes and votes, all without a login.
+// The service behind the community plans in the MitPlan plugin: uploads, changes, votes and downloads, all without a login.
 // Plans are posted in the community repository, where sync.py checks them fully and makes the list. The service exists so that the
-// GitHub key does not have to be in the plugin, where anybody could take it, and to count votes.
+// GitHub key does not have to be in the plugin, where anybody could take it, and to count.
 
 const MARK = "MITPLAN1:";
 const MAX_BODY = 70_000, MAX_PLAN = 60_000, MAX_JSON = 3_000_000;
 const DAY = 24 * 60 * 60 * 1000;
 // A person can upload one plan a day for each fight. The rest stops somebody who pretends to be many people.
-const UPLOADS_BY_ADDRESS = 5, UPLOADS_BY_ALL = 60, EDITS_BY_ADDRESS = 50, VOTES_BY_ADDRESS = 300, VOTERS_AT_ADDRESS = 3;
+const UPLOADS_BY_ADDRESS = 5, UPLOADS_BY_ALL = 60, EDITS_BY_ADDRESS = 50, VOTES_BY_ADDRESS = 300, VOTERS_AT_ADDRESS = 3, DOWNLOADS_BY_ADDRESS = 500;
 // The owner hears about a plan when more than this share of its votes are downvotes, and again whenever the downvotes have doubled.
 // A few votes say nothing yet: the first downvote alone would be 100%.
 const DOWNVOTED_PERCENT = 60, ENOUGH_VOTES = 5;
@@ -102,7 +102,7 @@ function home(address) {
   return parts.slice(0, 4).join(":");
 }
 
-/** Everything there is to remember: whose plan is whose, the votes, and what was done in the last day. There is one of these. */
+/** Everything there is to remember: whose plan is whose, the votes, who downloaded what, and what was done in the last day. There is one of these. */
 export class Community {
   constructor(state, env) {
     this.env = env;
@@ -110,6 +110,8 @@ export class Community {
     this.sql = (query, ...values) => sql.exec(query, ...values).toArray();
     this.sql("CREATE TABLE IF NOT EXISTS plans (id INTEGER PRIMARY KEY, person TEXT NOT NULL, cfc INTEGER NOT NULL, up INTEGER NOT NULL DEFAULT 0, down INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0)");
     this.sql("CREATE TABLE IF NOT EXISTS votes (plan INTEGER NOT NULL, person TEXT NOT NULL, address TEXT NOT NULL, vote INTEGER NOT NULL, PRIMARY KEY (plan, person)) WITHOUT ROWID");
+    this.sql("CREATE TABLE IF NOT EXISTS downloads (plan INTEGER NOT NULL, person TEXT NOT NULL, address TEXT NOT NULL, PRIMARY KEY (plan, person)) WITHOUT ROWID");
+    this.sql("CREATE TABLE IF NOT EXISTS counts (plan INTEGER PRIMARY KEY, downloads INTEGER NOT NULL DEFAULT 0)");
     this.sql("CREATE TABLE IF NOT EXISTS acts (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, person TEXT NOT NULL, address TEXT NOT NULL, cfc INTEGER NOT NULL, at INTEGER NOT NULL)");
     this.sql("CREATE TABLE IF NOT EXISTS secret (salt TEXT NOT NULL)");
     if (this.sql("SELECT salt FROM secret").length === 0)
@@ -119,18 +121,20 @@ export class Community {
 
   async fetch(request) {
     try {
-      const path = new URL(request.url).pathname.match(/^\/plans(?:\/(\d{1,9})(\/vote)?)?$/);
+      const path = new URL(request.url).pathname.match(/^\/plans(?:\/(\d{1,9})(?:\/(vote|download))?)?$/);
       if (!path)
         throw new Refused(404, "Nothing here.");
-      const [, id, vote] = path;
-      if (request.method === "GET" && !vote)
+      const [, id, what] = path;
+      if (request.method === "GET" && !what)
         return id ? await this.plan(id) : await this.list();
       if (request.method !== "POST")
         throw new Refused(405, "Nothing here.");
       const said = await sent(request);
       const person = await hash(said.key), address = await hash(this.salt + home(request.headers.get("CF-Connecting-IP") ?? ""));
-      if (vote)
+      if (what === "vote")
         return await this.vote(Number(id), person, address, said.vote);
+      if (what)
+        return this.download(Number(id), person, address);
       const upload = await read(said);
       return id ? await this.edit(Number(id), person, address, upload) : await this.upload(person, address, upload);
     } catch (e) {
@@ -155,8 +159,8 @@ export class Community {
         this.index.at = at;
       }
     }
-    const votes = new Map(this.sql("SELECT id, up, down FROM plans").map(x => [x.id, x]));
-    return Response.json({ plans: this.index.plans.map(x => ({ ...x, up: votes.get(x.id)?.up ?? 0, down: votes.get(x.id)?.down ?? 0 })) });
+    const known = new Map(this.sql("SELECT id, up, down, COALESCE(downloads, 0) AS downloads FROM plans LEFT JOIN counts ON plan = id").map(x => [x.id, x]));
+    return Response.json({ plans: this.index.plans.map(x => ({ ...x, up: 0, down: 0, downloads: 0, ...known.get(x.id) })) });
   }
 
   async plan(id) {
@@ -229,6 +233,23 @@ export class Community {
       }
     }
     return answer(200, "Voted.", { up, down });
+  }
+
+  // ---------------------------------------------------------------------------------------------- downloads
+
+  /** Everybody counts once for each plan, and nobody for their own. Too much from one place is not counted, but that is no reason to bother the player. */
+  download(id, person, address) {
+    const plan = this.known(id);
+    this.forget();
+    if (plan.person !== person && this.done("download", address) < DOWNLOADS_BY_ADDRESS
+      && this.sql("SELECT 1 FROM downloads WHERE plan = ? AND person = ?", id, person).length === 0
+      && this.sql("SELECT COUNT(*) AS n FROM downloads WHERE plan = ? AND address = ?", id, address)[0].n < VOTERS_AT_ADDRESS) {
+      this.act("download", person, address, 0);
+      this.sql("INSERT INTO downloads VALUES (?, ?, ?)", id, person, address);
+      this.sql("INSERT OR IGNORE INTO counts (plan) VALUES (?)", id);
+      this.sql("UPDATE counts SET downloads = downloads + 1 WHERE plan = ?", id);
+    }
+    return answer(200, "Counted.", { downloads: this.sql("SELECT downloads FROM counts WHERE plan = ?", id)[0]?.downloads ?? 0 });
   }
 
   // ---------------------------------------------------------------------------------------------- small parts
