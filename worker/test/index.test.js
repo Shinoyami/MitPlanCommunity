@@ -162,6 +162,18 @@ test("the owner hears about many downvotes", async () => {
   expect(labels().length).toBe(3);
 });
 
+test("more than 60% has to be downvotes", async () => {
+  const labels = () => asked.filter(x => x.path.endsWith("/labels")).length;
+  await upload();
+  await vote(2, 1);
+  await vote(3, 1);
+  for (let i = 4; i <= 6; i++)
+    await vote(i, -1);
+  expect(labels()).toBe(0); // 3 of 5 is 60%
+  expect((await vote(7, -1))[1]).toMatchObject({ up: 2, down: 4 });
+  expect(labels()).toBe(1);
+});
+
 test("a liked plan is not reported", async () => {
   await upload();
   for (let i = 2; i <= 8; i++)

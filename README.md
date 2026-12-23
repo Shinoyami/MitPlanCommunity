@@ -9,8 +9,8 @@ each fight, and has one vote for every plan.
 
 ## For the owner
 
-Every uploaded plan is an issue here, and GitHub mails you about it. You get another mail when a plan has 5 or more downvotes and more downvotes
-than upvotes, and again whenever the downvotes have doubled.
+Every uploaded plan is an issue here, and GitHub mails you about it. You get another mail when more than 60% of a plan's votes are downvotes,
+once it has 5 votes, and again whenever the downvotes have doubled.
 
 - **Remove a plan:** reply `remove` to a mail or under the issue, or close or delete the issue.
 - **Official:** the label `official` moves a plan to Official Mit Plan.

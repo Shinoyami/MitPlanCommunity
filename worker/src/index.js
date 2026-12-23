@@ -7,8 +7,9 @@ const MAX_BODY = 70_000, MAX_PLAN = 60_000, MAX_JSON = 3_000_000;
 const DAY = 24 * 60 * 60 * 1000;
 // A person can upload one plan a day for each fight. The rest stops somebody who pretends to be many people.
 const UPLOADS_BY_ADDRESS = 5, UPLOADS_BY_ALL = 60, EDITS_BY_ADDRESS = 50, VOTES_BY_ADDRESS = 300, VOTERS_AT_ADDRESS = 3;
-// The owner hears about a plan with this many downvotes if they are more than its upvotes, and again whenever they have doubled.
-const DOWNVOTES = 5;
+// The owner hears about a plan when more than this share of its votes are downvotes, and again whenever the downvotes have doubled.
+// A few votes say nothing yet: the first downvote alone would be 100%.
+const DOWNVOTED_PERCENT = 60, ENOUGH_VOTES = 5;
 const LIST_AGE = 15_000;
 
 class Refused extends Error {
@@ -217,7 +218,7 @@ export class Community {
       this.sql("INSERT OR REPLACE INTO votes VALUES (?, ?, ?, ?)", id, person, address, vote);
     this.sql("UPDATE plans SET up = (SELECT COUNT(*) FROM votes WHERE plan = ? AND vote = 1), down = (SELECT COUNT(*) FROM votes WHERE plan = ? AND vote = -1) WHERE id = ?", id, id, id);
     const { up, down, told } = this.known(id);
-    if (down > up && down >= Math.max(DOWNVOTES, told * 2)) {
+    if (vote === -1 && up + down >= ENOUGH_VOTES && down * 100 > (up + down) * DOWNVOTED_PERCENT && down >= told * 2) {
       this.sql("UPDATE plans SET told = ? WHERE id = ?", down, id);
       try {
         await this.github("POST", `/issues/${id}/labels`, { labels: ["downvoted"] });
