@@ -4,7 +4,7 @@ Mit plans shared by players. They show up in [MitPlan](https://github.com/Shinoy
 anybody can add one to their own plans.
 
 To share yours, open **Mit Plan List > My Plans** in MitPlan, pick your plan and press **Upload to community plans**. No account is needed, and
-your name is optional. The plan is in the list about a minute later, and you can change it at any time. Everybody can upload one plan a day for
+your name is optional. The plan is in the list about a minute later, and you can change or delete it at any time. Everybody can upload one plan a day for
 each fight, and has one vote for every plan.
 
 ## For the owner

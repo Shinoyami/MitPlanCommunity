@@ -1,4 +1,4 @@
-// The service behind the community plans in the MitPlan plugin: uploads, changes, votes and downloads, all without a login.
+// The service behind the community plans in the MitPlan plugin: uploads, changes, removals, votes and downloads, all without a login.
 // Plans are posted in the community repository, where sync.py checks them fully and makes the list. The service exists so that the
 // GitHub key does not have to be in the plugin, where anybody could take it, and to count.
 
@@ -112,6 +112,7 @@ export class Community {
     this.sql("CREATE TABLE IF NOT EXISTS votes (plan INTEGER NOT NULL, person TEXT NOT NULL, address TEXT NOT NULL, vote INTEGER NOT NULL, PRIMARY KEY (plan, person)) WITHOUT ROWID");
     this.sql("CREATE TABLE IF NOT EXISTS downloads (plan INTEGER NOT NULL, person TEXT NOT NULL, address TEXT NOT NULL, PRIMARY KEY (plan, person)) WITHOUT ROWID");
     this.sql("CREATE TABLE IF NOT EXISTS counts (plan INTEGER PRIMARY KEY, downloads INTEGER NOT NULL DEFAULT 0)");
+    this.sql("CREATE TABLE IF NOT EXISTS removed (plan INTEGER PRIMARY KEY)");
     this.sql("CREATE TABLE IF NOT EXISTS acts (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, person TEXT NOT NULL, address TEXT NOT NULL, cfc INTEGER NOT NULL, at INTEGER NOT NULL)");
     this.sql("CREATE TABLE IF NOT EXISTS secret (salt TEXT NOT NULL)");
     if (this.sql("SELECT salt FROM secret").length === 0)
@@ -121,7 +122,7 @@ export class Community {
 
   async fetch(request) {
     try {
-      const path = new URL(request.url).pathname.match(/^\/plans(?:\/(\d{1,9})(?:\/(vote|download))?)?$/);
+      const path = new URL(request.url).pathname.match(/^\/plans(?:\/(\d{1,9})(?:\/(vote|download|delete))?)?$/);
       if (!path)
         throw new Refused(404, "Nothing here.");
       const [, id, what] = path;
@@ -133,6 +134,8 @@ export class Community {
       const person = await hash(said.key), address = await hash(this.salt + home(request.headers.get("CF-Connecting-IP") ?? ""));
       if (what === "vote")
         return await this.vote(Number(id), person, address, said.vote);
+      if (what === "delete")
+        return await this.remove(Number(id), person);
       if (what)
         return this.download(Number(id), person, address);
       const upload = await read(said);
@@ -160,7 +163,9 @@ export class Community {
       }
     }
     const known = new Map(this.sql("SELECT id, up, down, COALESCE(downloads, 0) AS downloads FROM plans LEFT JOIN counts ON plan = id").map(x => [x.id, x]));
-    return Response.json({ plans: this.index.plans.map(x => ({ ...x, up: 0, down: 0, downloads: 0, ...known.get(x.id) })) });
+    // GitHub needs a moment to take a removed one off its list.
+    const removed = new Set(this.sql("SELECT plan FROM removed").map(x => x.plan));
+    return Response.json({ plans: this.index.plans.filter(x => !removed.has(x.id)).map(x => ({ ...x, up: 0, down: 0, downloads: 0, ...known.get(x.id) })) });
   }
 
   async plan(id) {
@@ -201,6 +206,24 @@ export class Community {
     if (issue.state !== "open")
       throw new Refused(410, "This plan was taken off the community list.");
     return answer(200, "Changed.", { id });
+  }
+
+  /** The post is emptied too, because a closed one can still be read. */
+  async remove(id, person) {
+    if (this.known(id).person !== person)
+      throw new Refused(403, "Only the player who uploaded this plan can delete it.");
+    try {
+      await this.github("PATCH", `/issues/${id}`, { title: "Deleted by the player", body: "", state: "closed", state_reason: "not_planned" });
+    } catch (e) {
+      // Then it is gone already.
+      if (!(e instanceof Refused))
+        throw e;
+    }
+    this.sql("INSERT OR IGNORE INTO removed VALUES (?)", id);
+    this.sql("DELETE FROM plans WHERE id = ?", id);
+    for (const table of ["votes", "downloads", "counts"])
+      this.sql(`DELETE FROM ${table} WHERE plan = ?`, id);
+    return answer(200, "Deleted.", { id });
   }
 
   // ---------------------------------------------------------------------------------------------- votes

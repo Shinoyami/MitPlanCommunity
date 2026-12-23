@@ -229,3 +229,31 @@ test("a download counts once for everybody else", async () => {
   expect((await send("/plans/1/download", {}))[0]).toBe(400);
   expect((await send("/plans/1/download", null, "1.1.1.1", "GET"))[0]).toBe(405);
 });
+
+test("only the uploader can delete a plan", async () => {
+  await upload(1);
+  await upload(2);
+  await vote(3, 1);
+  await send("/plans/1/download", { key: key(3) });
+  hub.plans = [{ id: 1, name: "My plan" }, { id: 2, name: "Other" }];
+  const remove = who => send("/plans/1/delete", { key: key(who) });
+  const ids = async () => (await send("/plans", null, "1.1.1.1", "GET"))[1].plans.map(x => x.id);
+  expect((await remove(2))[0]).toBe(403);
+  hub.status = 500;
+  expect((await remove(1))[0]).toBe(502);
+  hub.status = 200;
+  expect(await ids()).toEqual([1, 2]);
+  expect(await remove(1)).toEqual([200, { message: "Deleted.", id: 1 }]);
+  const { path, method, body } = asked.at(-1);
+  expect([path, method, body.state, body.body]).toEqual(["/issues/1", "PATCH", "closed", ""]);
+  start();
+  expect(await ids()).toEqual([2]);
+  expect(database.query("SELECT (SELECT COUNT(*) FROM votes) + (SELECT COUNT(*) FROM downloads) + (SELECT COUNT(*) FROM counts) AS n").get().n).toBe(0);
+  expect((await remove(1))[0]).toBe(404);
+  expect((await vote(3, 1))[0]).toBe(404);
+  // Deleting does not allow a second one on the same day.
+  expect((await upload(1))[0]).toBe(429);
+  // The owner of the list can be faster.
+  hub.status = 410;
+  expect((await send("/plans/2/delete", { key: key(2) }))[0]).toBe(200);
+});
